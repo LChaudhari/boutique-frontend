@@ -1,0 +1,51 @@
+# =============================================================================
+# Boutique Frontend CI — builds the React (CRA) image and pushes it to ECR.
+#
+# Required in this repo: Settings -> Secrets and variables -> Actions
+#   Secrets:  AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_ACCOUNT_ID
+#   Variable: AWS_REGION  (e.g. us-west-2)
+#
+# The SPA calls RELATIVE /api paths (REACT_APP_API_URL defaults to /api in the
+# Dockerfile), so the image is domain-agnostic — no rebuild per URL/domain.
+# For an absolute URL, pass --build-arg REACT_APP_API_URL=https://<domain>/api.
+#
+# The GitOps image-tag bump into the config repo (helm/apps/boutique.yaml) is
+# added later; see the config repo's examples/app-repo-ci/.
+# =============================================================================
+name: Frontend CI
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION }}
+  IMAGE_TAG: ${{ github.sha }}
+  ECR_REPO: frontend
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        run: |
+          aws ecr get-login-password --region "$AWS_REGION" | \
+            docker login --username AWS --password-stdin \
+            "${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.$AWS_REGION.amazonaws.com"
+
+      - name: Build and push
+        run: |
+          IMAGE="${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.$AWS_REGION.amazonaws.com/$ECR_REPO:$IMAGE_TAG"
+          docker build -t "$IMAGE" .
+          docker push "$IMAGE"
+          echo "pushed $IMAGE"
