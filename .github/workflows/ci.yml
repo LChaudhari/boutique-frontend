@@ -3,14 +3,16 @@
 #
 # Required in this repo: Settings -> Secrets and variables -> Actions
 #   Secrets:  AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_ACCOUNT_ID
+#             CONFIG_REPO_PAT  (PAT with write access to the config repo, for the
+#                               GitOps tag bump below)
 #   Variable: AWS_REGION  (e.g. us-west-2)
 #
 # The SPA calls RELATIVE /api paths (REACT_APP_API_URL defaults to /api in the
 # Dockerfile), so the image is domain-agnostic — no rebuild per URL/domain.
 # For an absolute URL, pass --build-arg REACT_APP_API_URL=https://<domain>/api.
 #
-# The GitOps image-tag bump into the config repo (helm/apps/boutique.yaml) is
-# added later; see the config repo's examples/app-repo-ci/.
+# GitOps: after pushing the image, update-manifests bumps the frontend service's
+# tag in the config repo's helm/apps/boutique.yaml. ArgoCD sees it and syncs.
 # =============================================================================
 name: Frontend CI
 
@@ -49,3 +51,38 @@ jobs:
           docker build -t "$IMAGE" .
           docker push "$IMAGE"
           echo "pushed $IMAGE"
+
+  # ---------------------------------------------------------------------------
+  # GitOps bump: set ONLY the frontend service's tag in the config repo (leaves
+  # the backend's global.imageTag untouched). ArgoCD syncs the change.
+  # ---------------------------------------------------------------------------
+  update-manifests:
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout the config repo
+        uses: actions/checkout@v4
+        with:
+          repository: LChaudhari/boutique-eks-gitops-tf-modules
+          ref: reusable-terraform-module          # the branch ArgoCD watches
+          token: ${{ secrets.CONFIG_REPO_PAT }}   # cross-repo write
+
+      - name: Install yq
+        run: |
+          sudo wget -qO /usr/local/bin/yq \
+            https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64
+          sudo chmod +x /usr/local/bin/yq
+
+      - name: Bump the frontend service tag
+        run: |
+          TAG="$IMAGE_TAG" yq -i '(.services[] | select(.name == "frontend").tag) = strenv(TAG)' helm/apps/boutique.yaml
+          echo "frontend.tag ->" "$(yq '.services[] | select(.name == "frontend").tag' helm/apps/boutique.yaml)"
+
+      - name: Commit and push
+        run: |
+          git config user.name  "github-actions"
+          git config user.email "github-actions@github.com"
+          git add helm/apps/boutique.yaml
+          git diff --staged --quiet || \
+            git commit -m "ci(frontend): bump frontend tag to ${IMAGE_TAG}"
+          git push
